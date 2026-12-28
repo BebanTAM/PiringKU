@@ -27,6 +27,22 @@ data class FoodEntry(
         put("waktuMakan", waktuMakan); put("waktu", waktu); put("keterangan", keterangan)
         put("komentar", komentar); put("favorit", favorit)
     }
+
+    companion object {
+        /** Cermin toJson; dipakai sinkron dua arah untuk entri dari server/chat Muse. */
+        fun fromJson(o: JSONObject): FoodEntry = FoodEntry().apply {
+            id = o.optString("id").ifBlank { UUID.randomUUID().toString() }
+            nama = o.optString("nama"); kkal = o.optInt("kkal"); protein = o.optInt("protein")
+            lemak = o.optInt("lemak"); karbo = o.optInt("karbo")
+            porsi = o.optString("porsi", "1 porsi")
+            waktuMakan = o.optString("waktuMakan", "Makan siang")
+            waktu = o.optLong("waktu", System.currentTimeMillis())
+            keterangan = o.optString("keterangan"); komentar = o.optString("komentar")
+            favorit = o.optBoolean("favorit", false)
+            // Entri dari server dianggap sudah tersinkron; foto tidak ikut di JSON ini.
+            tersinkron = true
+        }
+    }
 }
 
 data class WeightEntry(
@@ -37,6 +53,17 @@ data class WeightEntry(
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id); put("kg", kg); put("lemakTubuh", lemakTubuh ?: JSONObject.NULL); put("waktu", waktu)
+    }
+
+    companion object {
+        /** Cermin toJson; dipakai sinkron dua arah untuk data berat dari server. */
+        fun fromJson(o: JSONObject): WeightEntry = WeightEntry().apply {
+            id = o.optString("id").ifBlank { UUID.randomUUID().toString() }
+            kg = o.optDouble("kg")
+            lemakTubuh = if (!o.has("lemakTubuh") || o.isNull("lemakTubuh")) null
+                else o.optDouble("lemakTubuh")
+            waktu = o.optLong("waktu", System.currentTimeMillis())
+        }
     }
 }
 

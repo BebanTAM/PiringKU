@@ -2,7 +2,8 @@
 
 Aplikasi Android tidak memegang kunci Gemini. Aplikasi mengirim foto/teks ke Worker ini,
 Worker memanggil Gemini, hasil hitungan kembali ke HP. Data catatan/profil/berat dan foto
-kompres disimpan di KV; Muse membaca/menulis wawasan mingguan lewat endpoint `/insight`.
+kompres disimpan di KV; Muse membaca/menulis wawasan mingguan lewat endpoint `/insight`
+dan memasukkan catatan dari chat lewat endpoint `/entri` (sinkron dua arah, v1.1).
 
 ## Endpoint
 
@@ -12,12 +13,29 @@ kompres disimpan di KV; Muse membaca/menulis wawasan mingguan lewat endpoint `/i
 | POST | `/analyze` | DEVICE_TOKEN | `{fotoBase64?, mimeType?, teks?, barcode?, mode?: foto\|label, keterangan?}` -> `{nama,kkal,protein,lemak,karbo,porsi,komentar}` |
 | POST | `/chat` | DEVICE_TOKEN | `{pesan, konteks, riwayat}` -> `{jawaban, oleh:"Gemini"}` |
 | POST | `/onboarding` | DEVICE_TOKEN | jawaban konsultasi -> BMR/TDEE/target/makro dari rumus Mifflin-St Jeor + penjelasan Gemini |
-| POST | `/sync` | DEVICE_TOKEN | `{data, foto:[{id,base64}]}` simpan ke KV |
-| GET | `/sync` / `/sync?foto=<id>` | DEVICE_TOKEN | ambil data / satu foto |
+| POST | `/sync` | DEVICE_TOKEN | `{data, foto:[{id,base64}], ack?:[id]}` simpan ke KV + hapus id ack dari antrean `masuk` |
+| GET | `/sync` / `/sync?foto=<id>` | DEVICE_TOKEN | `{data, masuk:[entri menunggu]}` / satu foto |
 | GET | `/insight` | DEVICE_TOKEN | wawasan Muse terakhir |
 | POST | `/insight` | ADMIN_TOKEN | `{teks, tanggal?}` Muse menulis wawasan |
+| POST | `/entri` | ADMIN_TOKEN | `{entri:[FoodEntry JSON]}` Muse memasukkan catatan chat ke antrean `masuk` (dedupe per id) |
 
 Auth: header `Authorization: Bearer <token>` (atau `x-device-token`).
+
+## Sinkron dua arah (v1.1)
+
+1. Muse memasukkan catatan yang Hasan sebut di chat:
+   `POST /entri` dengan ADMIN_TOKEN, body `{"entri":[{id, nama, kkal, protein, lemak,
+   karbo, porsi, waktuMakan, waktu (epoch millis), keterangan, komentar, favorit}]}`.
+   Id harus stabil/unik (mis. `chat-20261228-roti`) supaya kirim ulang tidak dobel.
+   Entri masuk antrean KV `masuk` (maks 500, per kiriman maks 100).
+2. Aplikasi (tombol **Sinkronkan** di Beranda, tombol Pengaturan, atau WorkManager)
+   `GET /sync`, menggabungkan entri `masuk` + `data.makanan`/`data.berat` server yang
+   id-nya belum ada lokal (lokal yang sudah ada tidak ditimpa, tidak ada yang dihapus).
+3. Aplikasi `POST /sync` snapshot lokal terbaru + foto baru + `ack` id `masuk` yang
+   sudah digabungkan; Worker menghapus id ack dari antrean.
+4. Aplikasi lama v1.0 tetap kompatibel: POST tanpa `ack` diterima, antrean tidak disentuh.
+   Catatan: penghapusan entri lokal belum menyebar sebagai tombstone — entri yang dihapus
+   di HP bisa muncul lagi dari snapshot server pada sinkron berikutnya.
 
 ## Deploy (dilakukan Hasan sendiri, secret tidak pernah lewat chat)
 

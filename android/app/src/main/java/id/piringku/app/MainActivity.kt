@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Toast
@@ -90,6 +91,26 @@ class MainActivity : AppCompatActivity() {
         }
         isi.addView(strip)
         isi.addView(Ui.teks(this, fmtHari.format(tanggalDipilih.time), redup = true))
+
+        // Tombol sinkron dua arah yang jelas di Beranda (permintaan Hasan 29 Des 2026).
+        // Sekali tap: tarik entri masuk dari server + kirim catatan lokal, lalu refresh.
+        val statusSinkron = Ui.teks(this, "", 13f, redup = true)
+        lateinit var tombolSinkron: Button
+        tombolSinkron = Ui.tombol(this, "Sinkronkan", utama = false) {
+            tombolSinkron.isEnabled = false
+            tombolSinkron.text = "Menyinkronkan..."
+            statusSinkron.text = "Menghubungi server..."
+            thread {
+                val pesan = try { Api(db).sync(); "Sinkron berhasil" }
+                    catch (e: Exception) { "Sinkron gagal: ${e.message}" }
+                runOnUiThread {
+                    toast(pesan)
+                    tampilBeranda() // refresh: entri yang baru masuk langsung kelihatan
+                }
+            }
+        }
+        isi.addView(tombolSinkron)
+        isi.addView(statusSinkron)
 
         // Pengingat timbang hanya di dalam aplikasi (tanpa notifikasi).
         val jatuhTempo = p.timbangTerakhir + p.intervalTimbangHari * 86400000L
@@ -375,7 +396,7 @@ class MainActivity : AppCompatActivity() {
         })
         isi.addView(Ui.teks(
             this,
-            "PiringKu v1.0 — aplikasi pribadi. Tanpa pengingat, tanpa kunci, tanpa Health Connect.",
+            "PiringKu v1.1 — aplikasi pribadi. Tanpa pengingat, tanpa kunci, tanpa Health Connect.",
             12f, redup = true
         ).apply { setTextColor(ContextCompat.getColor(this@MainActivity, R.color.teks_redup)) })
     }

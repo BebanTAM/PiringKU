@@ -72,8 +72,54 @@ class Api(private val db: Db) {
         return k to r.optString("penjelasan")
     }
 
-    /** Kirim data gabungan + foto yang belum tersinkron. */
+    /**
+     * Sinkron dua arah (v1.1):
+     * 1. GET /sync dulu — kalau gagal, error dilempar dan TIDAK ada POST yang
+     *    menimpa data server membabi buta.
+     * 2. Gabungkan entri "masuk" (dari Muse lewat POST /entri) dan entri
+     *    data.makanan / data.berat server yang id-nya belum ada lokal.
+     *    Entri lokal yang sudah ada tidak ditimpa, tidak ada yang dihapus.
+     * 3. POST snapshot lokal terbaru + foto belum sinkron + ack id "masuk"
+     *    yang berhasil digabungkan (atau memang sudah ada lokal).
+     */
     fun sync() {
+        val jauh = minta("/sync", "GET", null)
+
+        val idMakananLokal = db.semuaMakanan().map { it.id }.toMutableSet()
+        fun gabungMakanan(arr: JSONArray?, kumpulkanAck: MutableList<String>?) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                if (id.isBlank()) continue
+                if (id !in idMakananLokal) {
+                    val e = FoodEntry.fromJson(o)
+                    e.tersinkron = true
+                    db.simpanMakanan(e)
+                    idMakananLokal.add(id)
+                }
+                kumpulkanAck?.add(id)
+            }
+        }
+
+        val ack = mutableListOf<String>()
+        gabungMakanan(jauh.optJSONArray("masuk"), ack)
+        val dataJauh = jauh.optJSONObject("data")
+        if (dataJauh != null) {
+            gabungMakanan(dataJauh.optJSONArray("makanan"), null)
+            val beratJauh = dataJauh.optJSONArray("berat")
+            if (beratJauh != null) {
+                val idBeratLokal = db.semuaBerat().map { it.id }.toMutableSet()
+                for (i in 0 until beratJauh.length()) {
+                    val o = beratJauh.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    if (id.isBlank() || id in idBeratLokal) continue
+                    db.simpanBerat(WeightEntry.fromJson(o))
+                    idBeratLokal.add(id)
+                }
+            }
+        }
+
         val fotoBaru = db.belumSinkron().filter { it.fotoBase64 != null }
         val body = JSONObject().apply {
             put("data", db.dataSinkron())
@@ -82,6 +128,7 @@ class Api(private val db: Db) {
                     put(JSONObject().apply { put("id", it.id); put("base64", it.fotoBase64) })
                 }
             })
+            put("ack", JSONArray(ack))
         }
         minta("/sync", "POST", body)
         db.belumSinkron().forEach { it.tersinkron = true; db.simpanMakanan(it) }

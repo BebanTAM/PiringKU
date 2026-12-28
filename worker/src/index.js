@@ -159,10 +159,45 @@ async function handleOnboarding(request, env) {
   return json({ ok: true, ...hitung, penjelasan });
 }
 
-// ---------- Sinkron KV ----------
+// ---------- Sinkron KV (dua arah, v1.1) ----------
 // Kunci: "data" (profil+catatan+berat, tanpa foto), "foto:<id>" (base64 foto kompres),
-// "insight" (wawasan Muse). Batas KV: nilai maks 25 MiB per kunci, baca/tulis kuota
+// "insight" (wawasan Muse), "masuk" (antrean entri makanan dari Muse lewat POST /entri,
+// menunggu ditarik aplikasi). Batas KV: nilai maks 25 MiB per kunci, baca/tulis kuota
 // paket gratis terbatas — lihat README worker.
+const MAKS_MASUK = 500; // batas wajar antrean entri masuk
+
+async function bacaMasuk(env) {
+  const raw = await env.PIRINGKU_KV.get("masuk");
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+// Muse memasukkan catatan dari chat (ADMIN_TOKEN). Entri masuk antrean "masuk";
+// aplikasi menariknya saat sinkron berikutnya, lalu meng-ack id yang sudah digabungkan.
+async function handleEntriPost(request, env) {
+  const body = await readJson(request);
+  if (!body || !Array.isArray(body.entri)) return err("Body harus {entri: [...]}");
+  const masuk = await bacaMasuk(env);
+  const idAda = new Set(masuk.map((e) => e?.id).filter(Boolean));
+  let diterima = 0;
+  for (const e of body.entri.slice(0, 100)) {
+    if (!e || typeof e !== "object") continue;
+    const id = String(e.id || "").trim();
+    if (!id || idAda.has(id)) continue; // dedupe berdasarkan id
+    if (masuk.length >= MAKS_MASUK) break;
+    masuk.push({ ...e, id });
+    idAda.add(id);
+    diterima++;
+  }
+  if (diterima > 0) await env.PIRINGKU_KV.put("masuk", JSON.stringify(masuk));
+  return json({ ok: true, diterima, menunggu: masuk.length });
+}
+
 async function handleSyncPost(request, env) {
   const body = await readJson(request);
   if (!body) return err("Body JSON tidak valid");
@@ -170,6 +205,16 @@ async function handleSyncPost(request, env) {
   if (Array.isArray(body.foto)) {
     for (const f of body.foto.slice(0, 50)) {
       if (f?.id && f?.base64) await env.PIRINGKU_KV.put("foto:" + f.id, String(f.base64));
+    }
+  }
+  // Ack entri "masuk" yang sudah digabungkan aplikasi. Aplikasi lama (v1.0)
+  // tidak mengirim ack — antrean dibiarkan utuh, tetap kompatibel.
+  if (Array.isArray(body.ack) && body.ack.length > 0) {
+    const ack = new Set(body.ack.map((id) => String(id)));
+    const masuk = await bacaMasuk(env);
+    const sisa = masuk.filter((e) => !ack.has(String(e?.id || "")));
+    if (sisa.length !== masuk.length) {
+      await env.PIRINGKU_KV.put("masuk", JSON.stringify(sisa));
     }
   }
   return json({ ok: true, tersimpan: new Date().toISOString() });
@@ -182,7 +227,8 @@ async function handleSyncGet(request, env) {
     return base64 ? json({ ok: true, id: fotoId, base64 }) : err("Foto tidak ditemukan", 404);
   }
   const raw = await env.PIRINGKU_KV.get("data");
-  return json({ ok: true, data: raw ? JSON.parse(raw) : null });
+  const masuk = await bacaMasuk(env);
+  return json({ ok: true, data: raw ? JSON.parse(raw) : null, masuk });
 }
 
 export default {
@@ -191,7 +237,7 @@ export default {
     const path = url.pathname.replace(/\/$/, "") || "/";
     try {
       if (path === "/" && request.method === "GET") {
-        return json({ ok: true, layanan: "PiringKu Worker", versi: 1 });
+        return json({ ok: true, layanan: "PiringKu Worker", versi: 2 });
       }
       // Wawasan: Muse menulis dengan ADMIN_TOKEN terpisah; aplikasi membaca dengan DEVICE_TOKEN.
       if (path === "/insight" && request.method === "POST") {
@@ -201,6 +247,11 @@ export default {
         const insight = { teks: String(body.teks).slice(0, 8000), tanggal: body.tanggal || new Date().toISOString(), oleh: "Muse" };
         await env.PIRINGKU_KV.put("insight", JSON.stringify(insight));
         return json({ ok: true });
+      }
+      // Entri dari Muse (catatan chat): antre di "masuk", ditarik aplikasi saat sinkron.
+      if (path === "/entri" && request.method === "POST") {
+        if (!authed(request, env.ADMIN_TOKEN)) return err("Token admin salah", 401);
+        return await handleEntriPost(request, env);
       }
       if (!authed(request, env.DEVICE_TOKEN)) return err("Token perangkat salah", 401);
       if (path === "/analyze" && request.method === "POST") return await handleAnalyze(request, env);
