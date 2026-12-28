@@ -3,7 +3,7 @@
 // Data catatan/profil/berat/foto-kompres disimpan di KV (binding PIRINGKU_KV).
 // Secret yang wajib diisi Hasan sendiri (dashboard Cloudflare / wrangler secret put):
 //   GEMINI_API_KEY, DEVICE_TOKEN, ADMIN_TOKEN
-// Variabel opsional: GEMINI_MODEL (default "gemini-2.5-flash")
+// Variabel opsional: GEMINI_MODEL (default "gemini-3.5-flash-lite")
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -59,7 +59,7 @@ export function hitungKebutuhan(p) {
 // ---------- Gemini ----------
 async function gemini(env, parts) {
   if (!env.GEMINI_API_KEY) throw new Error("GEMINI_API_KEY belum diisi di secret Worker");
-  const model = env.GEMINI_MODEL || "gemini-2.5-flash";
+  const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const res = await fetch(url, {
     method: "POST",
