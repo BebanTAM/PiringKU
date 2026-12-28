@@ -25,7 +25,7 @@ Auth: header `Authorization: Bearer <token>` (atau `x-device-token`).
    `npx wrangler kv namespace create PIRINGKU_KV`. Salin id-nya ke `wrangler.toml`.
 2. Isi secret lewat dashboard (Worker > Settings > Variables and Secrets) atau CLI:
    `npx wrangler secret put GEMINI_API_KEY`, `... DEVICE_TOKEN`, `... ADMIN_TOKEN`.
-   DEVICE_TOKEN = kata sandi panjang acak buatan sendiri; token yang sama dimasukkan
+   DEVICE_TOKEN dibuat acak saat deploy, jangan ditulis di repo, lalu dimasukkan
    sekali di Pengaturan aplikasi PiringKu. ADMIN_TOKEN hanya dipegang Muse/VM.
 3. Deploy: `npx wrangler deploy` dari folder `worker/`.
 4. Catat URL `https://piringku.<subdomain>.workers.dev`, masukkan di Pengaturan aplikasi.
