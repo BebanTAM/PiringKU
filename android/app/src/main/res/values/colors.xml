@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="hijau">#2E9E5B</color>
+    <color name="hijau_gelap">#1B6B3A</color>
+    <color name="hijau_muda">#E4F5EA</color>
+    <color name="latar">#F7FBF7</color>
+    <color name="teks">#17251B</color>
+    <color name="teks_redup">#5C6F61</color>
+</resources>

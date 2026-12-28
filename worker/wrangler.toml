@@ -1,0 +1,15 @@
+# PiringKu Worker — contoh konfigurasi.
+# Ganti id KV di bawah dengan id namespace KV milik Hasan sendiri
+# (dibuat lewat dashboard Cloudflare atau: wrangler kv namespace create PIRINGKU_KV).
+# Secret JANGAN ditulis di file ini. Isi lewat dashboard / wrangler secret put:
+#   GEMINI_API_KEY, DEVICE_TOKEN, ADMIN_TOKEN
+name = "piringku"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+GEMINI_MODEL = "gemini-2.5-flash"
+
+[[kv_namespaces]]
+binding = "PIRINGKU_KV"
+id = "GANTI_DENGAN_ID_KV_MILIK_HASAN"
