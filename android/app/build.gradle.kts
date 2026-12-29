@@ -15,9 +15,36 @@ android {
         versionName = "1.2"
     }
 
+    // Tanda tangan tetap: aktif hanya bila env keystore terisi (di GitHub Actions
+    // dari secrets). Tanpa env, perilaku lama: kunci debug sementara Gradle.
+    val keystorePath = System.getenv("PIRINGKU_KEYSTORE")
+    val keystorePassword = System.getenv("PIRINGKU_KEYSTORE_PASSWORD")
+    val keyAliasEnv = System.getenv("PIRINGKU_KEY_ALIAS")
+    val keyPassword = System.getenv("PIRINGKU_KEY_PASSWORD")
+    val tandaTanganTetap = !keystorePath.isNullOrBlank() &&
+        !keystorePassword.isNullOrBlank() &&
+        !keyAliasEnv.isNullOrBlank() &&
+        !keyPassword.isNullOrBlank()
+
+    signingConfigs {
+        if (tandaTanganTetap) {
+            create("tetap") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasEnv
+                this.keyPassword = keyPassword
+                storeType = "PKCS12"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (tandaTanganTetap) signingConfig = signingConfigs.getByName("tetap")
+        }
         release {
             isMinifyEnabled = false
+            if (tandaTanganTetap) signingConfig = signingConfigs.getByName("tetap")
         }
     }
     compileOptions {
