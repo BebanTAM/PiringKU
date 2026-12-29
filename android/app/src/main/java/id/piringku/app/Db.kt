@@ -45,6 +45,28 @@ class Db(context: Context) : SQLiteOpenHelper(context, "piringku.db", null, 1) {
 
     fun hapusMakanan(id: String) {
         writableDatabase.delete("makanan", "id=?", arrayOf(id))
+        catatTerhapus(listOf(id))
+    }
+
+    // ---------- Tombstone penghapusan (v1.2) ----------
+    // Id entri yang sudah dihapus, disimpan persisten (maks 500 terbaru) supaya
+    // sinkron tidak menariknya lagi dari snapshot server dan penghapusan menyebar.
+    fun idTerhapus(): List<String> {
+        val raw = prefs.getString("terhapus_ids", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+        } catch (e: Exception) { emptyList() }
+    }
+
+    fun catatTerhapus(ids: Collection<String>) {
+        val gabungan = idTerhapus().toMutableList()
+        for (id in ids) {
+            val bersih = id.trim()
+            if (bersih.isNotBlank() && bersih !in gabungan) gabungan.add(bersih)
+        }
+        val hasil = gabungan.takeLast(500)
+        prefs.edit().putString("terhapus_ids", JSONArray(hasil).toString()).apply()
     }
 
     private fun bacaMakanan(where: String?, args: Array<String>?): List<FoodEntry> {

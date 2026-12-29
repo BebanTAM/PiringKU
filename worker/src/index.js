@@ -159,15 +159,17 @@ async function handleOnboarding(request, env) {
   return json({ ok: true, ...hitung, penjelasan });
 }
 
-// ---------- Sinkron KV (dua arah, v1.1) ----------
+// ---------- Sinkron KV (dua arah, v1.2) ----------
 // Kunci: "data" (profil+catatan+berat, tanpa foto), "foto:<id>" (base64 foto kompres),
 // "insight" (wawasan Muse), "masuk" (antrean entri makanan dari Muse lewat POST /entri,
-// menunggu ditarik aplikasi). Batas KV: nilai maks 25 MiB per kunci, baca/tulis kuota
-// paket gratis terbatas — lihat README worker.
+// menunggu ditarik aplikasi), "terhapus" (tombstone: id entri yang sudah dihapus pengguna,
+// supaya snapshot lama tidak menghidupkannya lagi). Batas KV: nilai maks 25 MiB per kunci,
+// baca/tulis kuota paket gratis terbatas — lihat README worker.
 const MAKS_MASUK = 500; // batas wajar antrean entri masuk
+const MAKS_TERHAPUS = 500; // tombstone yang dipertahankan (terbaru)
 
-async function bacaMasuk(env) {
-  const raw = await env.PIRINGKU_KV.get("masuk");
+async function bacaDaftar(env, kunci) {
+  const raw = await env.PIRINGKU_KV.get(kunci);
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
@@ -175,6 +177,27 @@ async function bacaMasuk(env) {
   } catch {
     return [];
   }
+}
+const bacaMasuk = (env) => bacaDaftar(env, "masuk");
+const bacaTerhapus = async (env) =>
+  (await bacaDaftar(env, "terhapus")).map((id) => String(id)).filter(Boolean);
+
+// Gabungkan id baru ke tombstone server, dedupe, simpan maks 500 terbaru.
+async function catatTerhapus(env, idsBaru) {
+  const lama = await bacaTerhapus(env);
+  const gabungan = [...lama];
+  const ada = new Set(lama);
+  for (const id of idsBaru) {
+    const bersih = String(id || "").trim();
+    if (!bersih || ada.has(bersih)) continue;
+    gabungan.push(bersih);
+    ada.add(bersih);
+  }
+  const hasil = gabungan.slice(-MAKS_TERHAPUS);
+  if (hasil.length !== lama.length || hasil.some((id, i) => id !== lama[i])) {
+    await env.PIRINGKU_KV.put("terhapus", JSON.stringify(hasil));
+  }
+  return hasil;
 }
 
 // Muse memasukkan catatan dari chat (ADMIN_TOKEN). Entri masuk antrean "masuk";
@@ -184,11 +207,12 @@ async function handleEntriPost(request, env) {
   if (!body || !Array.isArray(body.entri)) return err("Body harus {entri: [...]}");
   const masuk = await bacaMasuk(env);
   const idAda = new Set(masuk.map((e) => e?.id).filter(Boolean));
+  const terhapus = new Set(await bacaTerhapus(env));
   let diterima = 0;
   for (const e of body.entri.slice(0, 100)) {
     if (!e || typeof e !== "object") continue;
     const id = String(e.id || "").trim();
-    if (!id || idAda.has(id)) continue; // dedupe berdasarkan id
+    if (!id || idAda.has(id) || terhapus.has(id)) continue; // dedupe + tombstone
     if (masuk.length >= MAKS_MASUK) break;
     masuk.push({ ...e, id });
     idAda.add(id);
@@ -201,23 +225,37 @@ async function handleEntriPost(request, env) {
 async function handleSyncPost(request, env) {
   const body = await readJson(request);
   if (!body) return err("Body JSON tidak valid");
-  if (body.data) await env.PIRINGKU_KV.put("data", JSON.stringify(body.data));
+  // Tombstone (v1.2): id yang dihapus pengguna dicatat permanen di server.
+  // Aplikasi lama tidak mengirim "hapus" — tetap kompatibel.
+  const hapusBaru = Array.isArray(body.hapus) ? body.hapus.slice(0, 500) : [];
+  const terhapus = new Set(await catatTerhapus(env, hapusBaru));
+  if (body.data) {
+    // Saring entri terhapus dari snapshot yang dikirim, termasuk snapshot
+    // aplikasi lama yang masih membawa entri yang sudah dihapus di server.
+    if (Array.isArray(body.data.makanan)) {
+      body.data.makanan = body.data.makanan.filter((e) => !terhapus.has(String(e?.id || "")));
+    }
+    await env.PIRINGKU_KV.put("data", JSON.stringify(body.data));
+  }
   if (Array.isArray(body.foto)) {
     for (const f of body.foto.slice(0, 50)) {
-      if (f?.id && f?.base64) await env.PIRINGKU_KV.put("foto:" + f.id, String(f.base64));
+      if (f?.id && f?.base64 && !terhapus.has(String(f.id))) {
+        await env.PIRINGKU_KV.put("foto:" + f.id, String(f.base64));
+      }
     }
   }
-  // Ack entri "masuk" yang sudah digabungkan aplikasi. Aplikasi lama (v1.0)
-  // tidak mengirim ack — antrean dibiarkan utuh, tetap kompatibel.
-  if (Array.isArray(body.ack) && body.ack.length > 0) {
-    const ack = new Set(body.ack.map((id) => String(id)));
-    const masuk = await bacaMasuk(env);
-    const sisa = masuk.filter((e) => !ack.has(String(e?.id || "")));
-    if (sisa.length !== masuk.length) {
-      await env.PIRINGKU_KV.put("masuk", JSON.stringify(sisa));
-    }
+  // Ack entri "masuk" yang sudah digabungkan aplikasi; entri terhapus juga
+  // dibuang dari antrean. Aplikasi lama (v1.0) tidak mengirim ack.
+  const ack = new Set((Array.isArray(body.ack) ? body.ack : []).map((id) => String(id)));
+  const masuk = await bacaMasuk(env);
+  const sisa = masuk.filter((e) => {
+    const id = String(e?.id || "");
+    return !ack.has(id) && !terhapus.has(id);
+  });
+  if (sisa.length !== masuk.length) {
+    await env.PIRINGKU_KV.put("masuk", JSON.stringify(sisa));
   }
-  return json({ ok: true, tersimpan: new Date().toISOString() });
+  return json({ ok: true, tersimpan: new Date().toISOString(), terhapus: [...terhapus] });
 }
 async function handleSyncGet(request, env) {
   const url = new URL(request.url);
@@ -228,7 +266,8 @@ async function handleSyncGet(request, env) {
   }
   const raw = await env.PIRINGKU_KV.get("data");
   const masuk = await bacaMasuk(env);
-  return json({ ok: true, data: raw ? JSON.parse(raw) : null, masuk });
+  const terhapus = await bacaTerhapus(env);
+  return json({ ok: true, data: raw ? JSON.parse(raw) : null, masuk, terhapus });
 }
 
 export default {
@@ -237,7 +276,7 @@ export default {
     const path = url.pathname.replace(/\/$/, "") || "/";
     try {
       if (path === "/" && request.method === "GET") {
-        return json({ ok: true, layanan: "PiringKu Worker", versi: 2 });
+        return json({ ok: true, layanan: "PiringKu Worker", versi: 3 });
       }
       // Wawasan: Muse menulis dengan ADMIN_TOKEN terpisah; aplikasi membaca dengan DEVICE_TOKEN.
       if (path === "/insight" && request.method === "POST") {

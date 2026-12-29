@@ -3,7 +3,7 @@
 Aplikasi Android tidak memegang kunci Gemini. Aplikasi mengirim foto/teks ke Worker ini,
 Worker memanggil Gemini, hasil hitungan kembali ke HP. Data catatan/profil/berat dan foto
 kompres disimpan di KV; Muse membaca/menulis wawasan mingguan lewat endpoint `/insight`
-dan memasukkan catatan dari chat lewat endpoint `/entri` (sinkron dua arah, v1.1).
+dan memasukkan catatan dari chat lewat endpoint `/entri` (sinkron dua arah, v1.2).
 
 ## Endpoint
 
@@ -13,15 +13,15 @@ dan memasukkan catatan dari chat lewat endpoint `/entri` (sinkron dua arah, v1.1
 | POST | `/analyze` | DEVICE_TOKEN | `{fotoBase64?, mimeType?, teks?, barcode?, mode?: foto\|label, keterangan?}` -> `{nama,kkal,protein,lemak,karbo,porsi,komentar}` |
 | POST | `/chat` | DEVICE_TOKEN | `{pesan, konteks, riwayat}` -> `{jawaban, oleh:"Gemini"}` |
 | POST | `/onboarding` | DEVICE_TOKEN | jawaban konsultasi -> BMR/TDEE/target/makro dari rumus Mifflin-St Jeor + penjelasan Gemini |
-| POST | `/sync` | DEVICE_TOKEN | `{data, foto:[{id,base64}], ack?:[id]}` simpan ke KV + hapus id ack dari antrean `masuk` |
-| GET | `/sync` / `/sync?foto=<id>` | DEVICE_TOKEN | `{data, masuk:[entri menunggu]}` / satu foto |
+| POST | `/sync` | DEVICE_TOKEN | `{data, foto:[{id,base64}], ack?:[id], hapus?:[id]}` simpan ke KV, catat tombstone `hapus`, saring entri terhapus dari snapshot + antrean `masuk` |
+| GET | `/sync` / `/sync?foto=<id>` | DEVICE_TOKEN | `{data, masuk:[entri menunggu], terhapus:[id]}` / satu foto |
 | GET | `/insight` | DEVICE_TOKEN | wawasan Muse terakhir |
 | POST | `/insight` | ADMIN_TOKEN | `{teks, tanggal?}` Muse menulis wawasan |
-| POST | `/entri` | ADMIN_TOKEN | `{entri:[FoodEntry JSON]}` Muse memasukkan catatan chat ke antrean `masuk` (dedupe per id) |
+| POST | `/entri` | ADMIN_TOKEN | `{entri:[FoodEntry JSON]}` Muse memasukkan catatan chat ke antrean `masuk` (dedupe per id, id terhapus ditolak) |
 
 Auth: header `Authorization: Bearer <token>` (atau `x-device-token`).
 
-## Sinkron dua arah (v1.1)
+## Sinkron dua arah (v1.2)
 
 1. Muse memasukkan catatan yang Hasan sebut di chat:
    `POST /entri` dengan ADMIN_TOKEN, body `{"entri":[{id, nama, kkal, protein, lemak,
@@ -30,12 +30,15 @@ Auth: header `Authorization: Bearer <token>` (atau `x-device-token`).
    Entri masuk antrean KV `masuk` (maks 500, per kiriman maks 100).
 2. Aplikasi (tombol **Sinkronkan** di Beranda, tombol Pengaturan, atau WorkManager)
    `GET /sync`, menggabungkan entri `masuk` + `data.makanan`/`data.berat` server yang
-   id-nya belum ada lokal (lokal yang sudah ada tidak ditimpa, tidak ada yang dihapus).
+   id-nya belum ada lokal (lokal yang sudah ada tidak ditimpa). Entri ber-id tombstone
+   tidak digabungkan; entri lokal ber-id tombstone server ikut dihapus.
 3. Aplikasi `POST /sync` snapshot lokal terbaru + foto baru + `ack` id `masuk` yang
-   sudah digabungkan; Worker menghapus id ack dari antrean.
-4. Aplikasi lama v1.0 tetap kompatibel: POST tanpa `ack` diterima, antrean tidak disentuh.
-   Catatan: penghapusan entri lokal belum menyebar sebagai tombstone — entri yang dihapus
-   di HP bisa muncul lagi dari snapshot server pada sinkron berikutnya.
+   sudah digabungkan + `hapus` (tombstone lokal, maks 500 terbaru). Worker mencatat
+   tombstone di KV `terhapus` (maks 500), menyaring entri terhapus dari snapshot yang
+   dikirim dan dari antrean `masuk`, dan menolak id terhapus di `POST /entri`.
+   Jadi entri yang dihapus di HP tidak muncul lagi pada sinkron berikutnya.
+4. Aplikasi lama tetap kompatibel: POST tanpa `ack`/`hapus` diterima; snapshot lama yang
+   masih membawa entri terhapus disaring Worker sebelum disimpan.
 
 ## Deploy (dilakukan Hasan sendiri, secret tidak pernah lewat chat)
 

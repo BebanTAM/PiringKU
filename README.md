@@ -19,10 +19,11 @@ VM Muse  -- membaca data, menulis wawasan mingguan lewat POST /insight (ADMIN_TO
 
 - Gemini menghitung makanan dan menjawab chat pelatih (dilabeli Gemini di aplikasi).
 - Muse mengawasi tren dan menulis wawasan mingguan pas timbang; tampil di halaman Wawasan.
-- Sinkron dua arah (v1.1): tombol **Sinkronkan** di Beranda (juga di Pengaturan +
+- Sinkron dua arah (v1.2, tombstone penghapusan): tombol **Sinkronkan** di Beranda (juga di Pengaturan +
   WorkManager) menarik dulu data server — termasuk entri yang Muse masukkan dari chat
   lewat `POST /entri` — menggabungkannya tanpa menimpa catatan lokal, lalu mengirim
-  snapshot lokal + ack. Detail alur di `worker/README.md`.
+  snapshot lokal + ack + daftar id terhapus; entri yang dihapus tidak muncul lagi.
+  Detail alur di `worker/README.md`.
 - Angka target kalori selalu dari rumus Mifflin-St Jeor (Worker, cadangan lokal di HP),
   Gemini hanya menjelaskan — tidak menebak angka.
 - Foto dikompres di HP (~1280px JPEG) lalu disimpan; catatan offline masuk antrean

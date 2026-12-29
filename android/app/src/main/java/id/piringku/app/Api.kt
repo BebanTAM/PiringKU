@@ -73,17 +73,34 @@ class Api(private val db: Db) {
     }
 
     /**
-     * Sinkron dua arah (v1.1):
+     * Sinkron dua arah (v1.2, tombstone penghapusan):
      * 1. GET /sync dulu — kalau gagal, error dilempar dan TIDAK ada POST yang
      *    menimpa data server membabi buta.
-     * 2. Gabungkan entri "masuk" (dari Muse lewat POST /entri) dan entri
-     *    data.makanan / data.berat server yang id-nya belum ada lokal.
-     *    Entri lokal yang sudah ada tidak ditimpa, tidak ada yang dihapus.
-     * 3. POST snapshot lokal terbaru + foto belum sinkron + ack id "masuk"
-     *    yang berhasil digabungkan (atau memang sudah ada lokal).
+     * 2. Tombstone server ("terhapus") digabungkan ke daftar lokal dan entri
+     *    lokal ber-id itu dihapus. Entri "masuk"/data.makanan yang id-nya ada
+     *    di tombstone TIDAK digabungkan lagi (dulu entri terhapus muncul lagi).
+     * 3. Gabungkan entri "masuk" dan data.makanan / data.berat server yang
+     *    id-nya belum ada lokal. Entri lokal yang sudah ada tidak ditimpa.
+     * 4. POST snapshot lokal + foto belum sinkron + ack id "masuk" + "hapus"
+     *    (tombstone lokal) supaya server mencatat penghapusan. Daftar lokal
+     *    dipertahankan (maks 500) sebagai pengaman snapshot lama.
      */
     fun sync() {
         val jauh = minta("/sync", "GET", null)
+
+        val terhapusServer = mutableListOf<String>()
+        jauh.optJSONArray("terhapus")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i)
+                if (id.isNotBlank()) terhapusServer.add(id)
+            }
+        }
+        if (terhapusServer.isNotEmpty()) {
+            db.catatTerhapus(terhapusServer)
+            val idLokal = db.semuaMakanan().map { it.id }.toSet()
+            terhapusServer.filter { it in idLokal }.forEach { db.hapusMakanan(it) }
+        }
+        val tombstone = db.idTerhapus().toSet()
 
         val idMakananLokal = db.semuaMakanan().map { it.id }.toMutableSet()
         fun gabungMakanan(arr: JSONArray?, kumpulkanAck: MutableList<String>?) {
@@ -92,7 +109,7 @@ class Api(private val db: Db) {
                 val o = arr.optJSONObject(i) ?: continue
                 val id = o.optString("id")
                 if (id.isBlank()) continue
-                if (id !in idMakananLokal) {
+                if (id !in tombstone && id !in idMakananLokal) {
                     val e = FoodEntry.fromJson(o)
                     e.tersinkron = true
                     db.simpanMakanan(e)
@@ -129,8 +146,14 @@ class Api(private val db: Db) {
                 }
             })
             put("ack", JSONArray(ack))
+            put("hapus", JSONArray(db.idTerhapus()))
         }
-        minta("/sync", "POST", body)
+        val hasil = minta("/sync", "POST", body)
+        // Server mengonfirmasi tombstone-nya; gabungkan balik ke daftar lokal.
+        hasil.optJSONArray("terhapus")?.let { arr ->
+            val ids = (0 until arr.length()).map { arr.optString(it) }
+            db.catatTerhapus(ids)
+        }
         db.belumSinkron().forEach { it.tersinkron = true; db.simpanMakanan(it) }
     }
 

@@ -396,7 +396,7 @@ class MainActivity : AppCompatActivity() {
         })
         isi.addView(Ui.teks(
             this,
-            "PiringKu v1.1 — aplikasi pribadi. Tanpa pengingat, tanpa kunci, tanpa Health Connect.",
+            "PiringKu v1.2 — aplikasi pribadi. Tanpa pengingat, tanpa kunci, tanpa Health Connect.",
             12f, redup = true
         ).apply { setTextColor(ContextCompat.getColor(this@MainActivity, R.color.teks_redup)) })
     }
