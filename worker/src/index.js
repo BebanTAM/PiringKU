@@ -57,7 +57,16 @@ export function hitungKebutuhan(p) {
 }
 
 // ---------- Gemini ----------
-async function gemini(env, parts) {
+// Retry otomatis untuk kegagalan sesaat (bug 29 Des 2026: hitung pertama
+// selalu error, hitung ulang manual baru berhasil — jalur kodenya sama persis,
+// jadi kegagalannya sesaat di sisi Gemini/server). Maks 3 percobaan total,
+// jeda 600ms lalu 1500ms, jauh di bawah readTimeout aplikasi 60 detik.
+// Error permanen TIDAK di-retry: kunci belum diisi, HTTP 400/401/403/404
+// (model/kunci salah harus langsung kelihatan, bukan ditelan retry).
+const GEMINI_RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
+const GEMINI_JEDA_MS = [600, 1500];
+
+async function geminiSekali(env, parts) {
   if (!env.GEMINI_API_KEY) throw new Error("GEMINI_API_KEY belum diisi di secret Worker");
   const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
@@ -69,7 +78,11 @@ async function gemini(env, parts) {
       generationConfig: { temperature: 0.4, responseMimeType: "application/json" },
     }),
   });
-  if (!res.ok) throw new Error(`Gemini HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) {
+    const e = new Error(`Gemini HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    e.status = res.status;
+    throw e;
+  }
   const data = await res.json();
   const text = data?.candidates?.[0]?.content?.parts?.map((x) => x.text || "").join("") || "";
   return text;
@@ -79,6 +92,24 @@ function parseJsonLoose(text) {
   const awal = bersih.indexOf("{"), akhir = bersih.lastIndexOf("}");
   if (awal < 0 || akhir < awal) throw new Error("Jawaban Gemini bukan JSON");
   return JSON.parse(bersih.slice(awal, akhir + 1));
+}
+// Panggil Gemini + parse JSON dengan retry kegagalan sesaat:
+// fetch error, HTTP 429/500/502/503/504, jawaban kosong/bukan JSON.
+async function geminiJson(env, parts) {
+  let errorTerakhir;
+  for (let percobaan = 0; percobaan < 3; percobaan++) {
+    try {
+      return parseJsonLoose(await geminiSekali(env, parts));
+    } catch (e) {
+      errorTerakhir = e;
+      const permanen =
+        String(e?.message || "").includes("GEMINI_API_KEY belum diisi") ||
+        (typeof e?.status === "number" && !GEMINI_RETRY_STATUS.has(e.status));
+      if (permanen || percobaan === 2) throw e;
+      await new Promise((resolve) => setTimeout(resolve, GEMINI_JEDA_MS[percobaan]));
+    }
+  }
+  throw errorTerakhir;
 }
 
 async function handleAnalyze(request, env) {
@@ -107,7 +138,7 @@ async function handleAnalyze(request, env) {
   if (body.fotoBase64) {
     parts.push({ inlineData: { mimeType: body.mimeType || "image/jpeg", data: body.fotoBase64 } });
   }
-  const hasil = parseJsonLoose(await gemini(env, parts));
+  const hasil = await geminiJson(env, parts);
   return json({
     ok: true,
     nama: String(hasil.nama || "Makanan"),
@@ -133,7 +164,7 @@ async function handleChat(request, env) {
       konteks + "\nRiwayat: " + JSON.stringify(riwayat).slice(0, 3000) +
       "\nPesan pengguna: " + String(body.pesan).slice(0, 1000),
   }];
-  const hasil = parseJsonLoose(await gemini(env, parts));
+  const hasil = await geminiJson(env, parts);
   return json({ ok: true, jawaban: String(hasil.jawaban || ""), oleh: "Gemini" });
 }
 
@@ -151,7 +182,7 @@ async function handleOnboarding(request, env) {
         "Jawaban konsultasi: " + JSON.stringify(body).slice(0, 3000) +
         " Hasil rumus: " + JSON.stringify(hitung),
     }];
-    penjelasan = String(parseJsonLoose(await gemini(env, parts)).penjelasan || "");
+    penjelasan = String((await geminiJson(env, parts)).penjelasan || "");
   } catch (e) {
     penjelasan = "Targetmu dihitung dari rumus kebutuhan (BMR/TDEE) dengan defisit aman, bukan tebakan. " +
       "Protein dijaga supaya kenyang. Nanti disesuaikan lagi dari tren timbanganmu.";
